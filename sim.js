@@ -1,7 +1,7 @@
 // Neon snakes: the whole game in one place. The server runs it for rooms, the phone runs it for solo play,
 // and phones use addHead() to rebuild every body from the heads the server sends, so bodies cost nothing on the wire.
 
-export const VERSION = '1.42';   // one number for the page and the server: they tell each other which one they are
+export const VERSION = '1.43';   // one number for the page and the server: they tell each other which one they are
 export const TICK = 1/20, ROUND = 120, R0 = 48, RMIN = 18, SHRINK = 50;   // seconds, units
 export const SEG = 0.5, V = 7, VB = 13, TURN = 3.6, L0 = 18, LMIN = 10, MAXS = 12, ROUNDS = 6;
 // the endless arena: much bigger, never closes in; at least BOTMIN snakes on it at any time
@@ -384,6 +384,7 @@ function think(S, s, g) {
   s.ta = wrap(pick); s.boost = ((A.hunt || A.feast) && s.L > LMIN + 5 && danger(s.a) === 0 && Math.abs(wrap(pick - want)) < 0.5) || (low >= 10 && s.L > LMIN + 2 && S.rnd() < A.skill*0.3);
 }
 
+const EW = [], EX = new Float64Array(MAXS + 4), EZ = new Float64Array(MAXS + 4), ER = new Float64Array(MAXS + 4);
 export function step(S) {
   S.ev = S.pend || []; S.pend = []; S.fa = []; S.fr = []; S.ia = []; S.ir = []; S.inStep = true;
   try { stepIn(S); } finally { S.inStep = false; }
@@ -433,11 +434,13 @@ function stepIn(S) {
     }
     die(S, s, o, h.w); }
   // eating (from much further away with a magnet), and food the closing wall burns
-  let kept = 0; const fd = S.food;
-  for (let fi = 0; fi < fd.length; fi++) { const f = fd[fi]; let eaten = false;
-    if (Math.hypot(f[1], f[2]) > S.R - 0.3) eaten = true;
-    else for (const s of S.sn) { if (!s.alive) continue; const r = radius(s.L) + (s.mag > S.tm ? MAGR : 0.9), dx = f[1] - s.x, dz = f[2] - s.z; if (dx*dx + dz*dz < r*r) { s.L = q(s.L + f[3]); s.best = Math.max(s.best, s.L); eaten = true; S.ev.push({ t: 'eat', i: s.i, v: f[3] >= 1 ? 1 : 0 }); break; } }
+  // (how far each snake reaches is worked out once a tick, not once for every light on the field)
+  let kept = 0, en = 0; const fd = S.food;
+  for (const s of S.sn) { if (!s.alive) continue; const r = radius(s.L) + (s.mag > S.tm ? MAGR : 0.9); EW[en] = s; EX[en] = s.x; EZ[en] = s.z; ER[en] = r*r; en++; }
+  for (let fi = 0; fi < fd.length; fi++) { const f = fd[fi], fx = f[1], fz = f[2]; let eaten = Math.hypot(fx, fz) > S.R - 0.3;
+    if (!eaten) for (let k = 0; k < en; k++) { const dx = fx - EX[k], dz = fz - EZ[k]; if (dx*dx + dz*dz >= ER[k]) continue; const s = EW[k], r = radius(s.L = q(s.L + f[3])) + (s.mag > S.tm ? MAGR : 0.9); ER[k] = r*r; s.best = Math.max(s.best, s.L); eaten = true; S.ev.push({ t: 'eat', i: s.i, v: f[3] >= 1 ? 1 : 0 }); break; }
     if (eaten) S.fr.push(f[0]); else fd[kept++] = f; }
+  for (let k = 0; k < en; k++) EW[k] = null;
   fd.length = kept; topUpFood(S);
   if (S.skills) { if (S.items.length) pickUp(S); topUpItems(S); }
   if (!S.round) { population(S); return; }   // the endless arena never ends
@@ -478,7 +481,7 @@ export function apply(M, o) {
     M.food = new Map(); for (const f of o.food) M.food.set(f[0], [f[1]/100, f[2]/100, f[3]/10]);
     const ob = (o.ob || []).map((b) => b.map((v) => v/10)); if (JSON.stringify(ob) !== JSON.stringify(M.ob)) { M.ob = ob; M.obV = (M.obV || 0) + 1; }
     M.items = new Map(); for (const t of o.items || []) M.items.set(t[0], [t[1]/10, t[2]/10, t[3]]);
-    M.mines = new Map(); for (const m of o.mines || []) M.mines.set(m[0], [m[1]/100, m[2]/100, m[3], m[4]]); }
+    M.mines = new Map(); for (const m of o.mines || []) M.mines.set(m[0], [m[1]/100, m[2]/100, m[3], m[4]]); M.kv = (M.kv || 0) + 1; }
   if (!M.ready) return [];
   M.tm = o.tm/20; M.R = o.R; if (o.ph) M.ph = o.ph; if (o.res) M.res = o.res;
   if (o.ev && !o.full) for (const e of o.ev) if (e.t === 'spawn')
@@ -490,12 +493,13 @@ export function apply(M, o) {
     s.pL = o.full ? h[4]/100 : s.L; s.L = h[4]/100; s.a = h[3]/100; if (o.full) s.pa = s.a; s.boosting = !!(h[5] & 2); s.safe = !!(h[5] & 4); s.alive = !!(h[5] & 1); s.nit = !!(h[5] & 8); s.sh = !!(h[5] & 16); s.slow = !!(h[5] & 32); s.mag = !!(h[5] & 64); s.skp = h[6] | 0; }
   if (o.ev && !o.full) for (const e of o.ev) {
     // the coil tightened this tick: the same pull here, and what the picture needs to show it (who, how tight, when)
-    if (e.t === 'sk' && e.k === MINE) M.mines.set(e.id, [e.x, e.z, e.i, o.tm + 16]); else if (e.t === 'mx') M.mines.delete(e.id);
+    if (e.t === 'sk' && e.k === MINE) { M.mines.set(e.id, [e.x, e.z, e.i, o.tm + 16]); M.kv = (M.kv || 0) + 1; } else if (e.t === 'mx') { M.mines.delete(e.id); M.kv = (M.kv || 0) + 1; }
     if (e.t === 'sq' && M.sn[e.i]) { const c = M.sn[e.i]; if (e.f < 1) squeeze(c, e.k, e.cx, e.cz, e.f); if (e.c && M.sn[e.v]) squeezeIn(M.sn[e.v], c, e.k, e.cx, e.cz, e.c); c.sq = { k: e.k, cx: e.cx, cz: e.cz, f: e.f, v: e.v, r: e.r, tm: o.tm }; }
   }
   if (o.fr || o.fa || o.full) M.fv = (M.fv || 0) + 1;
   if (o.fr) for (const id of o.fr) M.food.delete(id);
   if (o.fa) for (const f of o.fa) M.food.set(f[0], [f[1]/100, f[2]/100, f[3]/10]);
+  if (o.ir || o.ia) M.kv = (M.kv || 0) + 1;
   if (o.ir) for (const id of o.ir) M.items.delete(id);
   if (o.ia) for (const t of o.ia) M.items.set(t[0], [t[1]/10, t[2]/10, t[3]]);
   return o.ev || [];

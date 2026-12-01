@@ -1,6 +1,6 @@
 // Neon snakes: drawing, controls, menus and the connection to a room. The rules live in sim.js.
 import * as THREE from 'three';
-import * as G from './sim.js?v=1.42';
+import * as G from './sim.js?v=1.43';
 
 const VERSION = G.VERSION;
 // the game talks to the server it was loaded from (the real one or the test copy); a preview elsewhere uses the real one
@@ -79,7 +79,7 @@ const tubeFS = `uniform vec3 uCol; uniform float uTime, uBoost, uFade, uSq, uIce
     c += uCol*pow(f,2.)*.55;
     c += vec3(1.)*pow(max(vW.y,0.),12.)*.12;
     c += uCol*uSq*(.16+.2*smoothstep(.2,1.,sin(vU*1.1 + uTime*7.)));   // tightening a coil: slow bright waves run down the body
-    c = mix(c, vec3(.6,.86,1.)*(.3 + .55*pow(f,1.4) + .18*stripe), uIce*.8);   // frozen: pale ice over its own colour
+    if (uIce > .004) c = mix(c, vec3(.6,.86,1.)*(.3 + .55*f*f + .18*stripe), uIce*.8);   // frozen: pale ice over its own colour (not worked out at all for a snake that is not)
     gl_FragColor = vec4(c*uFade, 1.);
   }`;
 const HEADG = new THREE.SphereGeometry(1, 16, 12);
@@ -114,7 +114,7 @@ function vis(i) {
   const body = new THREE.Mesh(g, mat); body.frustumCulled = false;
   const head = new THREE.Mesh(HEADG, new THREE.ShaderMaterial({ uniforms, vertexShader: headVS, fragmentShader: tubeFS }));   // the same uniforms: one colour, one blink
   scene.add(body, head);
-  return VIS[i] = { body, head, mat, g, D, tex, tag: null, tagName: '', fan: null, sqA: 0, bub: null };
+  return VIS[i] = { body, head, mat, g, D, tex, tag: null, tagName: '', fan: null, sqA: 0, bub: null, mag: null };
 }
 // a shield: a bubble of light round the head
 const bubMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: U.time },
@@ -122,36 +122,38 @@ const bubMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, 
   fragmentShader: `uniform float uTime; varying vec3 vN, vV; void main(){ float f = 1.-abs(dot(normalize(vN), normalize(vV))); float a = pow(f, 2.)*.95 + .1 + .05*sin(uTime*9.); gl_FragColor = vec4(vec3(.22,.84,1.)*a, 1.); }` });
 function bubble(v) { if (!v.bub) { v.bub = new THREE.Mesh(HEADG, bubMat); v.bub.renderOrder = 4; scene.add(v.bub); } return v.bub; }
 
-// ---- obstacles: dark blocks with a hot rim. Built once for an arena: they never move. ----
-const obVS = `varying vec3 vP, vS; varying float vTop;
-  void main(){ vS = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vP = position*vS; vTop = normal.y; gl_Position = projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position, 1.); }`;
-const obFS = `uniform float uTime; varying vec3 vP, vS; varying float vTop;
-  void main(){
-    #ifdef CYL
-      float e = vS.x - length(vP.xz), corner = 0.;
-    #else
-      float dx = vS.x*.5 - abs(vP.x), dz = vS.z*.5 - abs(vP.z), e = min(dx, dz), corner = smoothstep(.16, .02, max(dx, dz));
-    #endif
-    float up = vS.y*.5 - vP.y, lo = vP.y + vS.y*.5, top = step(.5, vTop);
-    float rim = mix(smoothstep(.3, .04, up) + .5*smoothstep(.6, 0., lo) + .6*corner, smoothstep(.34, .06, e), top);
-    float hatch = step(.5, fract((vP.x + vP.z)*.55))*.045*top;
-    vec3 hot = vec3(1., .36, .1);
-    gl_FragColor = vec4(vec3(.04, .022, .055)*(1. + .6*(1. - top)*lo/vS.y) + hot*(rim*(.82 + .18*sin(uTime*2.2)) + hatch), 1.);
-  }`;
-const OBCG = new THREE.CylinderGeometry(1, 1, 1, 24), OBBG = new THREE.BoxGeometry(1, 1, 1);
-const OBCM = new THREE.ShaderMaterial({ uniforms: { uTime: U.time }, defines: { CYL: 1 }, vertexShader: obVS, fragmentShader: obFS }), OBBM = new THREE.ShaderMaterial({ uniforms: { uTime: U.time }, vertexShader: obVS, fragmentShader: obFS });
-let obOf = null, obCyl = null, obBox = null;
+// ---- obstacles: barriers of red light, in the manner of the wall round the arena ----
+// Each is its true outline drawn on the floor (what is inside the line is what kills), the floor inside it lit dimly,
+// and a low curtain of light rising from the line. All of them are one mesh, built once for an arena: they never move.
+const OBH = 2.4;
+const obMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, uniforms: { uTime: U.time },
+  vertexShader: `attribute vec3 aU; varying vec3 vU; varying vec2 vW; void main(){ vU = aU; vW = position.xz; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }`,
+  fragmentShader: `uniform float uTime; varying vec3 vU; varying vec2 vW;
+    void main(){
+      float curtain = pow(1. - vU.y, 2.)*.8*(.72 + .28*sin(vU.x*4.5 - uTime*3.));
+      float inside = .085 + .06*step(.5, fract((vW.x + vW.y)*.5));
+      float a = vU.z < .5 ? curtain : vU.z < 1.5 ? .95 : inside;
+      gl_FragColor = vec4(vec3(1., .13, .2)*a, 1.);
+    }` });
+let obOf = null, obMesh = null;
 function obBuild() {
   if (obOf === M.ob) return; obOf = M.ob;
-  for (const m of [obCyl, obBox]) if (m) { scene.remove(m); m.dispose(); }
-  obCyl = obBox = null; if (!M.ob.length) return;
-  const cyl = M.ob.filter((o) => o[0] === o[2] && o[1] === o[3]), box = M.ob.filter((o) => o[0] !== o[2] || o[1] !== o[3]);
-  const m4 = new THREE.Matrix4(), qt = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), pos = new THREE.Vector3(), sc = new THREE.Vector3();
-  obCyl = new THREE.InstancedMesh(OBCG, OBCM, Math.max(1, cyl.length)); obCyl.count = cyl.length;
-  cyl.forEach((o, n) => { const h = 2.3 + o[4]*0.35; qt.identity(); obCyl.setMatrixAt(n, m4.compose(pos.set(o[0], h/2, o[1]), qt, sc.set(o[4], h, o[4]))); });
-  obBox = new THREE.InstancedMesh(OBBG, OBBM, Math.max(1, box.length)); obBox.count = box.length;
-  box.forEach((o, n) => { const dx = o[2] - o[0], dz = o[3] - o[1], len = Math.hypot(dx, dz), h = 1.9; qt.setFromAxisAngle(up, -Math.atan2(dz, dx)); obBox.setMatrixAt(n, m4.compose(pos.set((o[0] + o[2])/2, h/2, (o[1] + o[3])/2), qt, sc.set(len + o[4]*1.7, h, o[4]*2))); });
-  for (const m of [obCyl, obBox]) { m.frustumCulled = false; m.instanceMatrix.needsUpdate = true; scene.add(m); }
+  if (obMesh) { scene.remove(obMesh); obMesh.geometry.dispose(); obMesh = null; }
+  if (!M.ob.length) return;
+  // six corners at every point of an outline (curtain foot and top, the line's two edges, the floor's two edges), shared by the pieces on both sides of it
+  const P = [], A = [], I = [];
+  for (const o of M.ob) {
+    // the outline, going round and back to where it began: each point with the point of the middle line it stands off from
+    const r = o[4], pts = [], dx = o[2] - o[0], dz = o[3] - o[1], len = Math.hypot(dx, dz), a0 = len ? Math.atan2(dz, dx) : 0, arc = (cx, cz, from, to, n) => { for (let k = 0; k <= n; k++) { const a = from + (to - from)*k/n; pts.push([cx + Math.cos(a)*r, cz + Math.sin(a)*r, cx, cz]); } };
+    if (len) { arc(o[2], o[3], a0 - Math.PI/2, a0 + Math.PI/2, 8); arc(o[0], o[1], a0 + Math.PI/2, a0 + Math.PI*1.5, 8); pts.push(pts[0]); } else arc(o[0], o[1], 0, Math.PI*2, Math.round(14 + r*3));
+    let u = 0; const w = 0.17/r;
+    for (let k = 0; k < pts.length; k++) { const p = pts[k], b = P.length/3; if (k) u += Math.hypot(p[0] - pts[k - 1][0], p[1] - pts[k - 1][1]);
+      P.push(p[0], 0, p[1], p[0], OBH, p[1], p[0], 0.03, p[1], p[0] + (p[2] - p[0])*w, 0.03, p[1] + (p[3] - p[1])*w, p[0], 0.015, p[1], p[2], 0.015, p[3]);
+      A.push(u, 0, 0, u, 1, 0, u, 0, 1, u, 0, 1, u, 0, 2, u, 0, 2);
+      if (k + 1 < pts.length) for (let q = 0; q < 6; q += 2) I.push(b + q, b + q + 6, b + q + 1, b + q + 6, b + q + 7, b + q + 1); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('aU', new THREE.Float32BufferAttribute(A, 3)); g.setIndex(I); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4);
+  obMesh = new THREE.Mesh(g, obMat); obMesh.frustumCulled = false; obMesh.renderOrder = 1; scene.add(obMesh);
 }
 
 const FANMAX = 64;
@@ -184,7 +186,7 @@ const pointVS = `attribute float size; attribute vec3 color; varying vec3 vC; un
   void main(){ vC = color; vec4 mv = modelViewMatrix*vec4(position,1.); gl_PointSize = size*uScale/-mv.z; gl_Position = projectionMatrix*mv; }`;
 const SCALE = { value: 1 };
 const glowMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uScale: SCALE },
-  vertexShader: pointVS, fragmentShader: `varying vec3 vC; void main(){ vec2 p = gl_PointCoord-.5; float a = exp(-dot(p,p)*18.)*.15; gl_FragColor = vec4(vC*a,1.); }` });
+  vertexShader: pointVS.replace('size*uScale', 'size*.78*uScale'), fragmentShader: `varying vec3 vC; void main(){ vec2 p = (gl_PointCoord-.5)*.78; float d2 = dot(p,p), a = exp(-d2*18.)*.15*smoothstep(.152, .11, d2); gl_FragColor = vec4(vC*a,1.); }` });
 const glow = new THREE.Points(glowG, glowMat); glow.frustumCulled = false; scene.add(glow);
 
 // food: a bright core inside a soft halo, each light breathing on its own beat
@@ -195,8 +197,8 @@ foodG.setAttribute('color', new THREE.BufferAttribute(new Float32Array(FOODN*3),
 foodG.setAttribute('size', new THREE.BufferAttribute(new Float32Array(FOODN), 1).setUsage(THREE.DynamicDrawUsage));
 const foodMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uScale: SCALE, uTime: U.time },
   vertexShader: `attribute float size; attribute vec3 color; varying vec3 vC; uniform float uScale, uTime;
-    void main(){ vC = color; vec4 mv = modelViewMatrix*vec4(position,1.); float b = .85+.15*sin(uTime*3.+position.x*1.7+position.z*1.3); gl_PointSize = size*b*uScale/-mv.z; gl_Position = projectionMatrix*mv; }`,
-  fragmentShader: `varying vec3 vC; void main(){ vec2 p = gl_PointCoord-.5; float d = length(p); float core = smoothstep(.12,.06,d); float a = exp(-d*d*26.)*.45; gl_FragColor = vec4(mix(vC*a, vC*.6+.35, core*.7),1.); }` });
+    void main(){ vC = color; vec4 mv = modelViewMatrix*vec4(position,1.); float b = .85+.15*sin(uTime*3.+position.x*1.7+position.z*1.3); gl_PointSize = size*.74*b*uScale/-mv.z; gl_Position = projectionMatrix*mv; }`,
+  fragmentShader: `varying vec3 vC; void main(){ vec2 p = (gl_PointCoord-.5)*.74; float d = length(p); float core = smoothstep(.12,.06,d); float a = exp(-d*d*26.)*.45*smoothstep(.37, .31, d); gl_FragColor = vec4(mix(vC*a, vC*.6+.35, core*.7),1.); }` });
 const foodPts = new THREE.Points(foodG, foodMat); foodPts.frustumCulled = false; scene.add(foodPts);
 
 // sparks: bursts when a snake dies, a trail when one dashes
@@ -216,22 +218,45 @@ function ring(x, z, col, rad) { const v = rad*3.4; for (let k = 0; k < 56; k++) 
 
 // ---- skills lying on the arena, mines, shots in flight ----
 const EMOJI = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
-function skTex(k) {
-  const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'), col = hex(k.c), g = x.createRadialGradient(64, 64, 6, 64, 64, 63);
-  g.addColorStop(0, 'rgba(10,13,30,.95)'); g.addColorStop(0.7, 'rgba(10,13,30,.9)'); g.addColorStop(0.73, col); g.addColorStop(0.84, col); g.addColorStop(1, 'rgba(0,0,0,0)');
-  x.fillStyle = g; x.beginPath(); x.arc(64, 64, 63, 0, 7); x.fill(); x.font = '56px ' + EMOJI; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(k.e, 64, 68);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+// Every pick-up and every mine is a point of one cloud, its picture cut from one sheet: all of them cost one draw.
+// The sheet: the six skills (the icon in a soft light of its colour), then the mine.
+const ICELL = 128, ICELLS = 8, ICN = 48;
+function iconSheet() {
+  const c = document.createElement('canvas'); c.width = ICELL*ICELLS; c.height = ICELL; const x = c.getContext('2d');
+  G.SKILLS.forEach((k, n) => { if (!k) return; x.save(); x.translate((n - 1)*ICELL, 0); const col = hex(k.c), g = x.createRadialGradient(64, 64, 4, 64, 64, 64);
+    g.addColorStop(0, col + 'aa'); g.addColorStop(0.45, col + '55'); g.addColorStop(1, col + '00');
+    x.fillStyle = g; x.fillRect(0, 0, 128, 128); x.font = '66px ' + EMOJI; x.textAlign = 'center'; x.textBaseline = 'middle'; x.shadowColor = 'rgba(0,0,0,.6)'; x.shadowBlur = 6; x.fillText(k.e, 64, 68); x.restore(); });
+  x.save(); x.translate(6*ICELL + 64, 64); const h = x.createRadialGradient(0, 0, 20, 0, 0, 64); h.addColorStop(0, 'rgba(255,90,20,.6)'); h.addColorStop(1, 'rgba(255,90,20,0)'); x.fillStyle = h; x.fillRect(-64, -64, 128, 128);
+  x.fillStyle = '#ff8a1f'; for (let k = 0; k < 8; k++) { x.rotate(Math.PI/4); x.beginPath(); x.moveTo(-6, -20); x.lineTo(0, -36); x.lineTo(6, -20); x.fill(); }
+  const g = x.createRadialGradient(-5, -7, 2, 0, 0, 25); g.addColorStop(0, '#fff2c0'); g.addColorStop(0.3, '#ff6a2a'); g.addColorStop(1, '#5a0f08'); x.fillStyle = g; x.beginPath(); x.arc(0, 0, 24, 0, 7); x.fill();
+  x.lineWidth = 3; x.strokeStyle = '#ffd08a'; x.stroke(); x.restore();
+  return new THREE.CanvasTexture(c);
 }
-function mineTex() {
-  const c = document.createElement('canvas'); c.width = c.height = 96; const x = c.getContext('2d'); x.translate(48, 48);
-  x.fillStyle = '#ff8a1f'; for (let k = 0; k < 8; k++) { x.rotate(Math.PI/4); x.beginPath(); x.moveTo(-7, -24); x.lineTo(0, -44); x.lineTo(7, -24); x.fill(); }
-  const g = x.createRadialGradient(-6, -8, 2, 0, 0, 30); g.addColorStop(0, '#fff2c0'); g.addColorStop(0.3, '#ff6a2a'); g.addColorStop(1, '#5a0f08'); x.fillStyle = g; x.beginPath(); x.arc(0, 0, 29, 0, 7); x.fill();
-  x.lineWidth = 3; x.strokeStyle = '#ffd08a'; x.stroke();
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+const icG = new THREE.BufferGeometry();
+icG.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ICN*3), 3).setUsage(THREE.DynamicDrawUsage));
+icG.setAttribute('color', new THREE.BufferAttribute(new Float32Array(ICN*3), 3).setUsage(THREE.DynamicDrawUsage));
+icG.setAttribute('size', new THREE.BufferAttribute(new Float32Array(ICN), 1).setUsage(THREE.DynamicDrawUsage));
+// (the "colour" of a point here is: which picture of the sheet, how solid, and for a mine whether it is armed)
+// The list is written only when something is picked up, laid or goes off; the bobbing and a mine's pulse are worked
+// out by the graphics chip from the time, so pick-ups cost the phone nothing from frame to frame.
+const icMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uScale: SCALE, uTime: U.time, uMap: { value: iconSheet() } },
+  vertexShader: `attribute float size; attribute vec3 color; varying vec3 vC; uniform float uScale, uTime;
+    void main(){ vC = color; float mine = step(5.5, color.x), ph = position.x*1.7 + position.z*1.3, bob = sin(uTime*2.4 + ph)*(1. - mine), pulse = (.5 + .5*sin(uTime*9. + ph))*mine*color.z;
+      vec4 mv = modelViewMatrix*vec4(position.x, position.y + bob*.22, position.z, 1.); gl_PointSize = size*(1. + bob*.045 + pulse*.2)*uScale/-mv.z; gl_Position = projectionMatrix*mv; }`,
+  fragmentShader: `uniform sampler2D uMap; varying vec3 vC; void main(){ vec4 t = texture2D(uMap, vec2((vC.x + gl_PointCoord.x)/${ICELLS}., 1. - gl_PointCoord.y)); gl_FragColor = vec4(t.rgb, t.a*vC.y); }` });
+const icPts = new THREE.Points(icG, icMat); icPts.frustumCulled = false; icPts.renderOrder = 3; icPts.visible = false; scene.add(icPts);
+let icOf = null, icV = -1, icArm = 1e12;
+function icBuild() {
+  if (icOf === M && icV === M.kv && curTick < icArm) return; icOf = M; icV = M.kv; icArm = 1e12;
+  const IP = icG.attributes.position.array, IC = icG.attributes.color.array, IS = icG.attributes.size.array; let n = 0;
+  for (const it of M.items.values()) { if (n >= ICN) break; IP[n*3] = it[0]; IP[n*3 + 1] = 1.5; IP[n*3 + 2] = it[1]; IC[n*3] = it[2] - 1; IC[n*3 + 1] = 1; IC[n*3 + 2] = 0; IS[n] = 3.5; n++; }
+  for (const m of M.mines.values()) { if (n >= ICN) break; const armed = curTick >= m[3]; if (!armed) icArm = Math.min(icArm, m[3]); IP[n*3] = m[0]; IP[n*3 + 1] = 0.75; IP[n*3 + 2] = m[1]; IC[n*3] = 6; IC[n*3 + 1] = armed ? 1 : 0.55; IC[n*3 + 2] = armed ? 1 : 0; IS[n] = armed ? 2.9 : 2; n++; }
+  icPts.visible = n > 0; icG.setDrawRange(0, n); upd(icG, n);
 }
-const SKTEX = G.SKILLS.map((k) => k ? skTex(k) : null), SKC = G.SKILLS.map((k) => k ? new THREE.Color(k.c) : null), MINETEX = mineTex();
-const ITS = [], MNS = [], SHOTS = [], cHot = new THREE.Color(1, 0.5, 0.36), cMine = new THREE.Color(1, 0.32, 0.1), cMag = new THREE.Color(0xe65cff), cNit = new THREE.Color(0xffd21f);
-function spr(list, n, tex) { let s = list[n]; if (!s) { s = list[n] = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })); s.renderOrder = 3; scene.add(s); } if (s.material.map !== tex) s.material.map = tex; s.visible = true; return s; }
+const SHOTS = [], cHot = new THREE.Color(1, 0.5, 0.36);
+// a magnet's reach: a thin ring on the floor round the head
+const MAGG = new THREE.RingGeometry(0.965, 1, 56), MAGM = new THREE.MeshBasicMaterial({ color: 0xe65cff, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+function magRing(v) { if (!v.mag) { v.mag = new THREE.Mesh(MAGG, MAGM); v.mag.rotation.x = -Math.PI/2; v.mag.renderOrder = 2; scene.add(v.mag); } return v.mag; }
 
 // ---- sound: a few synth blips, nothing to download ----
 let AC = null;
@@ -430,7 +455,7 @@ function drawWorld(dt) {
   M.sn.forEach((s, i) => {
     const v = vis(i), col = G.COLORS[s.col % G.COLORS.length]; v.mat.uniforms.uCol.value.setHex(col);
     const show = s.alive && near(s); v.body.visible = v.head.visible = show;
-    if (!show) { v.sqA = 0; if (v.fan) v.fan.visible = false; if (v.bub) v.bub.visible = false; }
+    if (!show) { v.sqA = 0; if (v.fan) v.fan.visible = false; if (v.bub) v.bub.visible = false; if (v.mag) v.mag.visible = false; }
     if (v.tag) v.tag.visible = false;
     if (!show) return;
     const mine = s.id === ME && PRED.ok, Lr = s.pL + (s.L - s.pL)*al, r = G.radius(Lr);
@@ -458,22 +483,16 @@ function drawWorld(dt) {
     glowAt(hx, 0.2, hz, tmpC, r*11);
     if (s.boosting && Math.random() < (QL > 0 ? 0.6 : 0.25)) spark(PX[np - 1], r, PZ[np - 1], (Math.random() - 0.5)*3, 1 + Math.random()*2, (Math.random() - 0.5)*3, col, 0.5, 0.45);
     // what it has switched on: a bubble for a shield, a flame behind the head on nitro, lights circling as far as a magnet reaches
-    if (s.sh) { const b = bubble(v); b.visible = true; b.position.set(hx, r*0.95, hz); b.scale.setScalar(hr*(2.15 + 0.08*Math.sin(U.time.value*7))); glowAt(hx, 0.2, hz, SKC[G.SHIELD], r*16); } else if (v.bub) v.bub.visible = false;
-    if (s.nit) { glowAt(hx, 0.3, hz, cNit, r*15); spark(hx - fx*hr, r, hz - fz*hr, -fx*4 + (Math.random() - 0.5)*4, 1 + Math.random()*2, -fz*4 + (Math.random() - 0.5)*4, 0xffd21f, 0.4, 0.6); }
-    if (s.mag) { const t = U.time.value*2.2, R2 = r + G.MAGR; for (let k = 0; k < 10; k++) glowAt(hx + Math.cos(t + k*0.628)*R2, 0.25, hz + Math.sin(t + k*0.628)*R2, cMag, 5); }
+    if (s.sh) { const b = bubble(v); b.visible = true; b.position.set(hx, r*0.95, hz); b.scale.setScalar(hr*(2.15 + 0.08*Math.sin(U.time.value*7))); } else if (v.bub) v.bub.visible = false;
+    if (s.nit) spark(hx - fx*hr, r, hz - fz*hr, -fx*4 + (Math.random() - 0.5)*4, 1 + Math.random()*2, -fz*4 + (Math.random() - 0.5)*4, 0xffd21f, 0.4, 0.6);
+    if (s.mag) { const m = magRing(v); m.visible = true; m.position.set(hx, 0.06, hz); m.scale.setScalar(r + G.MAGR); } else if (v.mag) v.mag.visible = false;
     if (MODE !== 'demo' && s.id !== ME) { const key = (s.bot ? 'b:' : 'h:') + s.name; if (!v.tag || v.tagName !== key) { if (v.tag) { scene.remove(v.tag); v.tag.material.map.dispose(); v.tag.material.dispose(); } v.tag = label(s.name, col, !s.bot); v.tagName = key; scene.add(v.tag); } v.tag.visible = true; v.tag.position.set(hx, r*2 + (s.bot ? 2.0 : 2.5), hz); }
   });
-  for (let i = M.sn.length; i < VIS.length; i++) { const v = VIS[i]; if (!v) continue; v.body.visible = v.head.visible = false; if (v.tag) v.tag.visible = false; if (v.fan) v.fan.visible = false; if (v.bub) v.bub.visible = false; }
+  for (let i = M.sn.length; i < VIS.length; i++) { const v = VIS[i]; if (!v) continue; v.body.visible = v.head.visible = false; if (v.tag) v.tag.visible = false; if (v.fan) v.fan.visible = false; if (v.bub) v.bub.visible = false; if (v.mag) v.mag.visible = false; }
   // skills lying about (only those near what the camera sees), mines, shots in flight
-  { const t = U.time.value, reach = camH*1.5 + 8; let n = 0;
-    for (const [id, it] of M.items) { if (Math.abs(it[0] - camT.x) > reach || Math.abs(it[1] - camT.z) > reach) continue; const sp = spr(ITS, n++, SKTEX[it[2]]), bob = Math.sin(t*2.4 + id); sp.position.set(it[0], 1.5 + bob*0.2, it[1]); sp.scale.setScalar(2.7 + bob*0.1); glowAt(it[0], 0.15, it[1], SKC[it[2]], 14); }
-    for (let k = n; k < ITS.length; k++) ITS[k].visible = false;
-    n = 0;
-    for (const [id, m] of M.mines) { if (Math.abs(m[0] - camT.x) > reach || Math.abs(m[1] - camT.z) > reach) continue; const armed = curTick >= m[3], p = armed ? 0.5 + 0.5*Math.sin(t*9 + id) : 0, sp = spr(MNS, n++, MINETEX); sp.position.set(m[0], 0.75, m[1]); sp.scale.setScalar(armed ? 1.9 + p*0.35 : 1.3); sp.material.opacity = armed ? 1 : 0.55; glowAt(m[0], 0.15, m[1], cMine, armed ? 9 + p*8 : 5); }
-    for (let k = n; k < MNS.length; k++) MNS[k].visible = false;
+  { icBuild();
     for (let k = SHOTS.length - 1; k >= 0; k--) { const b = SHOTS[k], d = G.SHOTV*dt, cx = Math.cos(b.a), cz = Math.sin(b.a); b.x += cx*d; b.z += cz*d; b.left -= d; if (b.left < -3) { SHOTS.splice(k, 1); continue; }
-      for (let j = 0; j < 6; j++) glowAt(b.x - cx*j*0.6, 0.8, b.z - cz*j*0.6, cHot, 11 - j*1.5);
-      spark(b.x, 0.8, b.z, 0, 0, 0, 0xffffff, 0.06, 1.1); if (Math.random() < 0.7) spark(b.x, 0.8, b.z, (Math.random() - 0.5)*3, 1, (Math.random() - 0.5)*3, 0xff7a55, 0.3, 0.45); } }
+      glowAt(b.x, 0.8, b.z, cHot, 5); spark(b.x, 0.8, b.z, 0, 0, 0, 0xffffff, 0.06, 1.1); spark(b.x - cx*0.7, 0.8, b.z - cz*0.7, 0, 0, 0, 0xff7a55, 0.09, 0.8); if (Math.random() < 0.6) spark(b.x, 0.8, b.z, (Math.random() - 0.5)*3, 1, (Math.random() - 0.5)*3, 0xff7a55, 0.3, 0.45); } }
   coilFeel(dt);
   EYEW.count = EYEB.count = ei; EYEW.instanceMatrix.needsUpdate = EYEB.instanceMatrix.needsUpdate = true;
   glowG.setDrawRange(0, gi); upd(glowG, gi);
@@ -507,6 +526,7 @@ let foodV = -1;
 // ---- hud ---------------------------------------------------------------
 let hudT = 0, boardH = '';
 const mini = $('mini').getContext('2d');
+const miniOb = document.createElement('canvas'), SKHEX = G.SKILLS.map((k) => k ? hex(k.c) : ''); miniOb.width = miniOb.height = 184; let miniOf = null, miniK = 0;
 function hud(dt) {
   hudT -= dt; if (hudT > 0 || MODE === 'demo') return; hudT = 0.2;
 
@@ -523,9 +543,10 @@ function hud(dt) {
   mini.strokeStyle = floorMat.uniforms.uWarn.value > 0.5 ? '#ff2b80' : '#00f0ff'; mini.lineWidth = 2; mini.beginPath(); mini.arc(0, 0, M.R*k, 0, Math.PI*2); mini.stroke();
   for (const s of M.sn) { if (!s.alive) continue; mini.fillStyle = hex(G.COLORS[s.col % G.COLORS.length]); const big = s.id === ME; mini.beginPath(); mini.arc(s.x*k, s.z*k, big ? 6 : (s.bot ? 3.5 : 5) + Math.min(3, s.L/80), 0, Math.PI*2); mini.fill(); if (!big && !s.bot) { mini.strokeStyle = '#ffd24a'; mini.lineWidth = 2.5; mini.stroke(); } if (big) { mini.strokeStyle = '#fff'; mini.lineWidth = 2; mini.stroke(); } }
   // obstacles, and where skills lie
-  mini.fillStyle = mini.strokeStyle = 'rgba(255,120,50,.8)'; mini.lineCap = 'round';
-  for (const o of M.ob) { if (o[0] === o[2] && o[1] === o[3]) { mini.beginPath(); mini.arc(o[0]*k, o[1]*k, Math.max(1.6, o[4]*k), 0, Math.PI*2); mini.fill(); } else { mini.lineWidth = Math.max(2, o[4]*2*k); mini.beginPath(); mini.moveTo(o[0]*k, o[1]*k); mini.lineTo(o[2]*k, o[3]*k); mini.stroke(); } }
-  for (const it of M.items.values()) { mini.fillStyle = hex(G.SKILLS[it[2]].c); mini.fillRect(it[0]*k - 1.5, it[1]*k - 1.5, 3, 3); }
+  if (M.ob.length) { if (miniOf !== M.ob || miniK !== k) { miniOf = M.ob; miniK = k; const c = miniOb.getContext('2d'); c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, W, W); c.translate(W/2, W/2); c.fillStyle = c.strokeStyle = 'rgba(255,50,70,.75)'; c.lineCap = 'round';
+      for (const o of M.ob) { if (o[0] === o[2] && o[1] === o[3]) { c.beginPath(); c.arc(o[0]*k, o[1]*k, Math.max(1.6, o[4]*k), 0, Math.PI*2); c.fill(); } else { c.lineWidth = Math.max(2, o[4]*2*k); c.beginPath(); c.moveTo(o[0]*k, o[1]*k); c.lineTo(o[2]*k, o[3]*k); c.stroke(); } } }
+    mini.drawImage(miniOb, -W/2, -W/2); }
+  for (const it of M.items.values()) { mini.fillStyle = SKHEX[it[2]]; mini.fillRect(it[0]*k - 1.5, it[1]*k - 1.5, 3, 3); }
   mini.restore();
 }
 // what lies in your three slots, and pressing one
@@ -693,6 +714,6 @@ if (TG) { try { TG.ready(); TG.expand(); if (TG.disableVerticalSwipes) TG.disabl
 $('ver').textContent = 'v' + VERSION; $('ver').style.pointerEvents = 'auto';
 $('skHelp').innerHTML = G.SKILLS.filter(Boolean).map((k) => '<span>' + k.e + ' <b>' + k.n + '</b> — ' + k.about + '</span>').join('');
 $('ver').addEventListener('pointerdown', (e) => { e.stopPropagation(); const t = performance.now(); verTaps = t - verT < 600 ? verTaps + 1 : 1; verT = t; if (verTaps >= 3) { STATS = !STATS; verTaps = 0; if (!STATS) $('ver').textContent = 'v' + VERSION; } });
-newLocal(false); burst(0, 0, 0xffffff, 1); try { R.compile(scene, cam); } catch (e) {} show('home'); $('load').style.display = 'none'; requestAnimationFrame(loop);
+newLocal(false); burst(0, 0, 0xffffff, 1); obBuild(); { const v = vis(0), w = [bubble(v), magRing(v), icPts]; icPts.visible = true; try { R.compile(scene, cam); } catch (e) {} for (const o of w) o.visible = false; icOf = null; } show('home'); $('load').style.display = 'none'; requestAnimationFrame(loop);
 const sp = zt().start || (TG && TG.initDataUnsafe && TG.initDataUnsafe.start_param) || '', rm = /^r_([a-z0-9]{6,12})$/.exec(sp); if (rm && initStr()) netJoin(rm[1]);
 window.__hide = (k) => { const o = { floor, wall, glow, food: foodPts, sparks: spPts }[k]; if (o) o.visible = false; if (k === 'snakes') VIS.forEach((v) => v && (v.body.material.visible = false)); if (k === 'hud') document.getElementById('hud').style.display = 'none'; }; window.__fixDpr = (d) => { DPR = d; QL = 1; R.setPixelRatio(d); resize(); window.__noAdapt = true; }; window.__GL = { R, scene, cam, floor, glow, foodPts, spPts, VIS, THREE }; window.__coil = () => COIL; window.__resync = () => { if (LS) applySnap(G.snap(LS, true)); }; window.__vis = () => VIS; window.__ringR = (i) => { const s = M.sn[i], q = s && s.sq; if (!q) return null; let r = 0, n = 0; const pull = q.tm === curTick && q.f < 1 ? 1 + (1/q.f - 1)*(1 - ALPHA) : 1; for (let k = 0; k <= q.k && k < s.tr.length; k++) { r += Math.hypot(s.tr[k][0] - q.cx, s.tr[k][1] - q.cz)*pull; n++; } return r/n; }; window.__LS = () => LS; window.__pred = () => PRED; window.__dbg = () => ({ ft: FT0, cx: corrX, cz: corrZ, at: AUTH && AUTH.t0, ax: AUTH && AUTH.x, acc, alpha: ALPHA }); window.__dpr = () => DPR; window.__prof = () => PROF; window.__M = () => M; window.__net = () => NET; window.__mode = () => MODE; window.__solo = () => $('goSolo').onclick(); window.__aim = (a, b) => { aim = a; boost = b; }; window.__use = useSkill; window.__cam = () => ({ x: camT.x, z: camT.z, h: camH });
