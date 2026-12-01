@@ -110,15 +110,19 @@ export class Room {
 // One for the whole game. It knows the public arenas and how many people each holds, and sends a newcomer
 // to the fullest one that still has room, so people meet people; when all are full it opens a new one.
 export class Lobby {
-  constructor(state, env) { this.rooms = new Map(); }   // room -> { n, t }
+  // What it knows is kept in storage as well as in memory: Cloudflare puts an idle object to sleep within seconds, and one that
+  // woke up with an empty list sent the next newcomer to a brand-new arena while their friend sat in the old one.
+  constructor(state, env) { this.state = state; this.rooms = null; }   // room -> { n, t }
   async fetch(request) {
     const url = new URL(request.url), now = Date.now(); let b = {}; try { b = await request.json(); } catch (e) {}
+    if (!this.rooms) { let kept = null; try { kept = await this.state.storage.get('rooms'); } catch (e) {} this.rooms = new Map(Array.isArray(kept) ? kept : []); }
+    const keep = () => this.state.storage.put('rooms', [...this.rooms]).catch(() => {});
     for (const [id, r] of this.rooms) if (now - r.t > 90000 || (r.n <= 0 && now - r.t > 15000)) this.rooms.delete(id);
-    if (url.pathname === '/report') { if (isPublic(String(b.room || ''))) this.rooms.set(b.room, { n: Math.max(0, b.n | 0), t: now }); return json({ ok: true }); }
+    if (url.pathname === '/report') { if (isPublic(String(b.room || ''))) { this.rooms.set(b.room, { n: Math.max(0, b.n | 0), t: now }); await keep(); } return json({ ok: true }); }
     if (url.pathname === '/pick') {
       let best = null; for (const [id, r] of this.rooms) if (r.n < MAXP && r.n > 0 && (!best || r.n > best.r.n)) best = { id, r };
-      if (!best) { const id = 'pub' + newId().slice(0, 7); this.rooms.set(id, { n: 1, t: now }); return json({ ok: true, room: id, fresh: true }); }
-      best.r.n++; best.r.t = now; return json({ ok: true, room: best.id });   // count them in now, so a crowd arriving together spreads out right
+      if (!best) { const id = 'pub' + newId().slice(0, 7); this.rooms.set(id, { n: 1, t: now }); await keep(); return json({ ok: true, room: id, fresh: true }); }
+      best.r.n++; best.r.t = now; await keep(); return json({ ok: true, room: best.id });   // count them in now, so a crowd arriving together spreads out right
     }
     if (url.pathname === '/stats') return json({ ok: true, arenas: [...this.rooms].map(([id, r]) => ({ id, people: r.n })) });
     return json({ ok: false }, 404);
