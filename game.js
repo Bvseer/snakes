@@ -1,6 +1,6 @@
 // Neon snakes: drawing, controls, menus and the connection to a room. The rules live in sim.js.
 import * as THREE from 'three';
-import * as G from './sim.js?v=1.38';
+import * as G from './sim.js?v=1.39';
 
 const VERSION = G.VERSION;
 // the game talks to the server it was loaded from (the real one or the test copy); a preview elsewhere uses the real one
@@ -401,8 +401,11 @@ function drawWorld(dt) {
   const me = meS(); let tgt = me && me.alive ? me : null;
   if (!tgt) { const alive = M.sn.filter((s) => s.alive).sort((a, b) => b.L - a.L); tgt = alive.find((s) => s.i === follow) || alive[0]; }
   if (tgt) { follow = tgt.i; const pm = tgt.id === ME && PRED.ok; let hx = pm ? PRED.x : tgt.px + (tgt.x - tgt.px)*al, hz = pm ? PRED.z : tgt.pz + (tgt.z - tgt.pz)*al;
-    if (COIL.look > 0.01 && tgt.id === ME) { hx += (COIL.cx - hx)*COIL.look; hz += (COIL.cz - hz)*COIL.look; } const kk = 1 - Math.exp(-dt*(MODE === 'demo' ? 1.5 : 10)); camT.x += (hx - camT.x)*kk; camT.z += (hz - camT.z)*kk;
-    const want = Math.max(((MODE === 'demo' ? 40 : 21) + Math.min(20, tgt.L*0.06))*COIL.zoom, tgt.id === ME ? COIL.fit : 0); camH += (want - camH)*Math.min(1, dt*2); }
+    // While coiling, the eye leans towards the middle of the ring - but never so far that the snake's own head nears the edge of the screen.
+    if (COIL.look > 0.01 && tgt.id === ME) { const dx = COIL.cx - hx, dz = COIL.cz - hz, k = Math.min(COIL.look, camH*0.14/Math.max(0.01, Math.hypot(dx, dz))); hx += dx*k; hz += dz*k; } const kk = 1 - Math.exp(-dt*(MODE === 'demo' ? 1.5 : 10)); camT.x += (hx - camT.x)*kk; camT.z += (hz - camT.z)*kk;
+    // ...and rises to take the ring in, but by no more than a third: a long snake round a crowd makes a ring far wider than the
+    // screen, and pulling back until all of it fits turned everything into specks.
+    const base = ((MODE === 'demo' ? 40 : 21) + Math.min(20, tgt.L*0.06))*COIL.zoom, want = Math.max(base, tgt.id === ME ? Math.min(COIL.fit, base*1.33) : 0); camH += (want - camH)*Math.min(1, dt*2); }
   camP.set(camT.x, camH, camT.z + camH*0.5); cam.position.copy(camP); cam.lookAt(camT.x, 0, camT.z - 2);
   SCALE.value = innerHeight*DPR/(2*Math.tan(cam.fov*Math.PI/360));
 }
