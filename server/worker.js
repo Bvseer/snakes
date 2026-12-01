@@ -71,8 +71,10 @@ export class Room {
   // a public arena keeps the matchmaker up to date with how many people are in it
   // which Cloudflare city this arena is running in (asked once; shown in the hidden stats line on the phone)
   locate() { if (this.colo || this.asking) return; this.asking = true; fetch('https://www.cloudflare.com/cdn-cgi/trace').then((r) => r.text()).then((t) => { const m = /colo=([A-Z]{3})/.exec(t); this.colo = m ? m[1] : '?'; }).catch(() => { this.colo = '?'; }); }
-  report() { if (!this.room || !isPublic(this.room) || !this.env.LOBBY) return; const n = this.people().length;
-    try { this.state.waitUntil(this.env.LOBBY.get(this.env.LOBBY.idFromName('public')).fetch('https://lobby/report', { method: 'POST', body: JSON.stringify({ room: this.room, n }) }).catch(() => {})); } catch (e) {} }
+  // (a public arena tells the matchmaker how many it holds; every room tells it who is there together, so that it learns who
+  //  plays with whom and can later send a friend to a friend)
+  report() { if (!this.room || !this.env.LOBBY) return; const ids = this.people().map((p) => String(p.id)), pub = isPublic(this.room); if (!pub && ids.length < 2) return;
+    try { this.state.waitUntil(this.env.LOBBY.get(this.env.LOBBY.idFromName('public')).fetch('https://lobby/report', { method: 'POST', body: JSON.stringify({ room: this.room, n: ids.length, ids }) }).catch(() => {})); } catch (e) {} }
   // every couple of seconds each phone gets a signed receipt of what its snake has; it shows it if it has to come back
   async pong(ws, me, k) { let tok; const s = this.S && this.S.sn.find((v) => v.alive && v.id === me.id);
     if (s && this.env.BOT_TOKEN) { const body = [me.id, Math.floor(s.L), s.kills | 0, Math.floor(Date.now()/1000)].join('.'); tok = body + '.' + hex(await hmac(this.env.BOT_TOKEN + ':receipt', body)); }
@@ -118,11 +120,18 @@ export class Lobby {
     if (!this.rooms) { let kept = null; try { kept = await this.state.storage.get('rooms'); } catch (e) {} this.rooms = new Map(Array.isArray(kept) ? kept : []); }
     const keep = () => this.state.storage.put('rooms', [...this.rooms]).catch(() => {});
     for (const [id, r] of this.rooms) if (now - r.t > 90000 || (r.n <= 0 && now - r.t > 15000)) this.rooms.delete(id);
-    if (url.pathname === '/report') { if (isPublic(String(b.room || ''))) { this.rooms.set(b.room, { n: Math.max(0, b.n | 0), t: now }); await keep(); } return json({ ok: true }); }
+    if (url.pathname === '/report') { const ids = Array.isArray(b.ids) ? b.ids.slice(0, 40).map(String) : [];
+      if (isPublic(String(b.room || ''))) { this.rooms.set(b.room, { n: Math.max(0, b.n | 0), t: now, ids }); await keep(); }
+      // who is playing with whom, the latest first, forty at most for each
+      if (ids.length > 1) { const keys = ids.map((id) => 'm:' + id), had = await this.state.storage.get(keys), put = {}; for (const id of ids) { const old = had.get('m:' + id) || [], rest = ids.filter((x) => x !== id), next = rest.concat(old.filter((x) => !rest.includes(x))).slice(0, 40); if (next.length !== old.length || next.some((x, k) => x !== old[k])) put['m:' + id] = next; } if (Object.keys(put).length) await this.state.storage.put(put); }
+      return json({ ok: true }); }
     if (url.pathname === '/pick') {
-      let best = null; for (const [id, r] of this.rooms) if (r.n < MAXP && r.n > 0 && (!best || r.n > best.r.n)) best = { id, r };
-      if (!best) { const id = 'pub' + newId().slice(0, 7); this.rooms.set(id, { n: 1, t: now }); await keep(); return json({ ok: true, room: id, fresh: true }); }
-      best.r.n++; best.r.t = now; await keep(); return json({ ok: true, room: best.id });   // count them in now, so a crowd arriving together spreads out right
+      // An arena with room in it where somebody this player has played with is playing right now comes first: a friend is sent to
+      // a friend, however long the friend has been there and whatever other arenas there are. Otherwise the fullest, so that people meet people.
+      const met = b.uid ? new Set((await this.state.storage.get('m:' + b.uid)) || []) : new Set(), pal = (r) => (r.ids || []).some((id) => met.has(id)) ? 1 : 0;
+      let best = null; for (const [id, r] of this.rooms) if (r.n < MAXP && r.n > 0) { const p = pal(r); if (!best || p > best.p || (p === best.p && r.n > best.r.n)) best = { id, r, p }; }
+      if (!best) { const id = 'pub' + newId().slice(0, 7); this.rooms.set(id, { n: 1, t: now, ids: b.uid ? [String(b.uid)] : [] }); await keep(); return json({ ok: true, room: id, fresh: true }); }
+      best.r.n++; best.r.t = now; await keep(); return json({ ok: true, room: best.id, pal: !!best.p });   // count them in now, so a crowd arriving together spreads out right
     }
     if (url.pathname === '/stats') return json({ ok: true, arenas: [...this.rooms].map(([id, r]) => ({ id, people: r.n })) });
     return json({ ok: false }, 404);
@@ -163,7 +172,7 @@ export default {
       }
       if (path === '/play' && request.method === 'POST') { let q = {}; try { q = await request.json(); } catch (e) {} const me = await whoIs(q && q.init, env); if (!me) return json({ ok: false, err: 'auth' }, 401);
         if (!env.LOBBY) return json({ ok: false, err: 'lobby' }, 503);
-        return env.LOBBY.get(env.LOBBY.idFromName('public')).fetch('https://lobby/pick', { method: 'POST', body: '{}' }); }
+        return env.LOBBY.get(env.LOBBY.idFromName('public')).fetch('https://lobby/pick', { method: 'POST', body: JSON.stringify({ uid: String(me.id) }) }); }
       if (path === '/arenas') return env.LOBBY ? env.LOBBY.get(env.LOBBY.idFromName('public')).fetch('https://lobby/stats', { method: 'POST', body: '{}' }) : json({ ok: false });
       if (path === '/new' && request.method === 'POST') { let q = {}; try { q = await request.json(); } catch (e) {} const me = await whoIs(q && q.init, env); if (!me) return json({ ok: false, err: 'auth' }, 401); const id = newId(); return json({ ok: true, id, link: link(env, id) }); }
       if (path === '/share' && request.method === 'POST') { let q = {}; try { q = await request.json(); } catch (e) {} const me = await whoIs(q && q.init, env), room = String((q && q.room) || ''); if (!me) return json({ ok: false, err: 'auth' }, 401); if (!roomOk(room)) return json({ ok: false, err: 'room' }, 400);
