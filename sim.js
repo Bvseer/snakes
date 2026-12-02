@@ -1,7 +1,7 @@
 // Neon snakes: the whole game in one place. The server runs it for rooms, the phone runs it for solo play,
 // and phones use addHead() to rebuild every body from the heads the server sends, so bodies cost nothing on the wire.
 
-export const VERSION = '1.44';   // one number for the page and the server: they tell each other which one they are
+export const VERSION = '1.45';   // one number for the page and the server: they tell each other which one they are
 export const TICK = 1/20, ROUND = 120, R0 = 48, RMIN = 18, SHRINK = 50;   // seconds, units
 export const SEG = 0.5, V = 7, VB = 13, TURN = 3.6, L0 = 18, LMIN = 10, MAXS = 12, ROUNDS = 6;
 // the endless arena: much bigger, never closes in; at least BOTMIN snakes on it at any time
@@ -104,7 +104,7 @@ export function removeHuman(S, id) { const s = S.sn.find((v) => v.alive && v.id 
 
 function food(S, x, z, v, corpse) { const f = [S.fid++, q(x), q(z), v, corpse ? S.tm : -1]; S.food.push(f); S.fa.push(f); return f; }
 function topUpFood(S) {
-  const n = S.sn.filter((s) => s.alive).length, want = S.round ? 70 + 22*n : 440 + 20*n;
+  const n = S.sn.filter((s) => s.alive).length, want = S.round ? 40 + 12*n : 220 + 10*n;   // (halved at the owner's word: less food lying about)
   for (let n = 0; S.food.length < want && n < 12; n++) { const r = Math.sqrt(S.rnd())*(S.R - 3), a = S.rnd()*Math.PI*2; food(S, Math.cos(a)*r, Math.sin(a)*r, S.rnd() < 0.1 ? 2 : 0.7); }
 }
 
