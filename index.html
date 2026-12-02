@@ -34,14 +34,6 @@
   .turn { position: absolute; bottom: calc(22px + env(safe-area-inset-bottom)); width: 92px; height: 92px; border-radius: 22px; pointer-events: auto; display: none; align-items: center; justify-content: center; font: 800 34px Manrope, system-ui, sans-serif; color: #fff; border: 2px solid rgba(0,240,255,.55); background: rgba(0,240,255,.1); box-shadow: 0 0 8px rgba(0,240,255,.2); touch-action: none; }
   .turn.on { background: rgba(0,240,255,.35); transform: scale(.95); }
   #tL { left: 14px; } #tR { right: 14px; }
-  #sks { position: absolute; right: 12px; bottom: calc(24px + env(safe-area-inset-bottom)); display: flex; gap: 10px; }
-  .sk { position: relative; width: 62px; height: 62px; padding: 0; border-radius: 50%; pointer-events: auto; touch-action: none; cursor: pointer; border: 2px solid var(--c); background: rgba(8,12,28,.78); color: #fff; font: 400 30px/1 system-ui, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; display: flex; align-items: center; justify-content: center; transition: transform .1s; }
-  .sk.e { border: 2px dashed rgba(142,163,191,.3); background: rgba(8,12,28,.3); pointer-events: none; box-shadow: none; }
-  .sk.on { transform: scale(.88); }
-  .sk i { position: absolute; right: -2px; bottom: -4px; min-width: 20px; padding: 2px 5px; border-radius: 8px; background: rgba(8,12,28,.9); border: 1px solid rgba(142,163,191,.4); font: 800 11px Manrope, system-ui, sans-serif; color: var(--mut); font-style: normal; }
-  .touch .sk i, .sk.e i { display: none; }
-  #help .card { font-size: 13.5px; max-height: calc(100vh - 150px - env(safe-area-inset-top)); overflow-y: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
-  .sklist { margin: 6px 0 0; } .sklist span { display: block; margin: 5px 0; }
 
   #stick { position: absolute; width: 110px; height: 110px; margin: -55px 0 0 -55px; border-radius: 50%; border: 2px solid rgba(0,240,255,.45); box-shadow: 0 0 14px rgba(0,240,255,.3); display: none; }
   #stick i { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px; border-radius: 50%; background: rgba(0,240,255,.5); box-shadow: 0 0 14px var(--c); }
@@ -95,7 +87,6 @@
   <div id="stick"><i></i></div>
   <div class="turn" id="tL">◀</div><div class="turn" id="tR">▶</div>
   <div id="boost"><b>⚡</b>рывок</div>
-  <div id="sks"><button class="sk e" id="sk0"><b></b><i>Q</i></button><button class="sk e" id="sk1"><b></b><i>E</i></button><button class="sk e" id="sk2"><b></b><i>R</i></button></div>
 </div>
 <div id="big" class="t neon"></div>
 <div id="toast"></div>
@@ -114,10 +105,7 @@
   <div class="card">
     <p><b>Управление.</b> Веди пальцем в любом месте экрана — змейка поворачивает туда, куда тянешь (на компьютере — A / D или ← / →).</p>
     <p><b>⚡ Рывок</b> — пока держишь второй палец на экране (на компьютере — W, ↑, пробел или Shift). Быстрее, но хвост тает.</p>
-    <p><b>Скилы</b> парят над ареной светящимися значками. Проехал по значку — он в слоте (их три, внизу справа). Нажал на слот — применил (на компьютере Q, E, R или 1, 2, 3).</p>
-    <p class="sklist" id="skHelp"></p>
-    <p><b>Препятствия.</b> На арене стоят красные барьеры из света — круглые и вытянутые: заехал головой за красную линию — разбился. За ними можно прятаться от выстрелов.</p>
-    <p><b>Погибаешь</b>, если врежешься головой в чужую змейку, в препятствие или в стену арены. Свой хвост не страшен.</p>
+    <p><b>Погибаешь</b>, если врежешься головой в чужую змейку или в стену арены. Свой хвост не страшен.</p>
     <p><b>Погибшая змейка</b> рассыпается в крупные огоньки — хватай их первым.</p>
     <p><b>🌍 Онлайн</b> — общая арена со случайными игроками (до 10 человек, остальные — боты). <b>🤖 С ботами</b> — одному, работает и без интернета. <b>👥 С друзьями</b> — своя арена по ссылке.</p>
     <p><b>★ Золотое имя</b> — живой игрок, серое — бот: и над головой, и в таблице справа, и на мини-карте (золотой ободок).</p>
@@ -146,6 +134,6 @@
 
 <div id="ver"></div>
 <div id="load" class="t neon">Загрузка…</div>
-<script type="module" src="./game.js?v=1.43"></script>
+<script type="module" src="./game.js?v=1.44"></script>
 </body>
 </html>

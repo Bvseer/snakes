@@ -64,7 +64,6 @@ export class Room {
     const me = this.socks.get(ws); if (!me || typeof data !== 'string' || data.length > 300) return; me.seen = Date.now(); let m; try { m = JSON.parse(data); } catch (e) { return; }
     if (m.t === 'in' && this.S && m.c && typeof m.c === 'object') G.input(this.S, me.id, { a: +m.c.a, r: m.c.r === -1 || m.c.r === 1 || m.c.r === 0 ? m.c.r : undefined, b: !!m.c.b });
     else if ((m.t === 'spawn' || m.t === 'start') && this.S) G.spawnHuman(this.S, me.id, me.name);   // back in after a crash
-    else if (m.t === 'use' && this.S) G.useSkill(this.S, me.id, m.k | 0);   // a skill from one of their slots
     else if (m.t === 'ping') this.pong(ws, me, +m.k || 0);
     else if (m.t === 'hb') me.hb = true;      // this page sends a heartbeat: its silence means something
     else if (m.t === 'bye') me.bye = true;   // leaving on purpose: no waiting for them to come back
